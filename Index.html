@@ -1,0 +1,803 @@
+<!DOCTYPE html>
+
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Metro Rush</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  body { background:#000; overflow:hidden; font-family:'Arial Black',Arial,sans-serif; }
+  canvas { display:block; }
+  #hud { position:fixed; top:0; left:0; width:100%; pointer-events:none; z-index:10; }
+  #score-box { position:absolute; top:16px; left:20px; color:#fff; text-shadow:0 0 8px #f90; }
+  #score-label { font-size:12px; opacity:.7; letter-spacing:2px; text-transform:uppercase; }
+  #score-val { font-size:36px; font-weight:900; line-height:1; }
+  #coins-box { position:absolute; top:16px; right:20px; color:#FFD700; text-shadow:0 0 8px #fa0; display:flex; align-items:center; gap:8px; }
+  #coins-val { font-size:28px; font-weight:900; }
+  .coin-icon { width:26px; height:26px; background:radial-gradient(circle at 35% 35%,#ffe066,#f90); border-radius:50%; border:2px solid #f60; box-shadow:0 0 8px #fa0; }
+  #powerup-bar { position:absolute; top:70px; left:50%; transform:translateX(-50%); display:flex; gap:10px; }
+  .pu-badge { padding:4px 14px; border-radius:20px; font-size:13px; font-weight:900; display:none; animation:pulse 1s infinite; }
+  #pu-jetpack { background:#1af; color:#fff; }
+  #pu-magnet  { background:#f4f; color:#fff; }
+  #pu-x2      { background:#4f4; color:#000; }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.5} }
+
+#overlay { position:fixed; inset:0; z-index:20; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,0,0,.75); backdrop-filter:blur(6px); }
+#overlay.hidden { display:none; }
+.ov-title { font-size:clamp(36px,8vw,72px); font-weight:900; color:#FFD700; text-shadow:0 0 20px #f90,0 0 40px #f90; letter-spacing:4px; margin-bottom:8px; }
+.ov-sub   { font-size:clamp(14px,3vw,22px); color:#aaa; margin-bottom:40px; letter-spacing:3px; }
+.ov-score-block { text-align:center; margin-bottom:30px; }
+.ov-score-label { font-size:14px; color:#888; letter-spacing:2px; }
+.ov-score-val   { font-size:clamp(28px,6vw,56px); font-weight:900; color:#fff; }
+.ov-best        { font-size:14px; color:#FFD700; margin-top:4px; }
+#btn-start { background:linear-gradient(135deg,#f90,#f40); color:#fff; border:none; padding:16px 48px; border-radius:40px; font-size:22px; font-weight:900; cursor:pointer; letter-spacing:2px; box-shadow:0 4px 24px #f905; transition:transform .1s; }
+#btn-start:hover { transform:scale(1.05); }
+#btn-start:active { transform:scale(.97); }
+.controls-hint { margin-top:28px; color:#555; font-size:12px; text-align:center; line-height:2; }
+.controls-hint span { color:#888; }
+
+#combo { position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); font-size:48px; font-weight:900; color:#FFD700; text-shadow:0 0 20px #f90; pointer-events:none; z-index:15; opacity:0; transition:opacity .3s; }
+</style>
+
+</head>
+<body>
+<div id="hud">
+  <div id="score-box"><div id="score-label">Score</div><div id="score-val">0</div></div>
+  <div id="coins-box"><div class="coin-icon"></div><div id="coins-val">0</div></div>
+  <div id="powerup-bar">
+    <div class="pu-badge" id="pu-jetpack">✈ JETPACK</div>
+    <div class="pu-badge" id="pu-magnet">🧲 MAGNET</div>
+    <div class="pu-badge" id="pu-x2">✕2 BOOST</div>
+  </div>
+</div>
+<div id="combo"></div>
+<div id="overlay">
+  <div class="ov-title">METRO RUSH</div>
+  <div class="ov-sub">INFINITE RUNNER</div>
+  <div class="ov-score-block" id="score-block" style="display:none">
+    <div class="ov-score-label">SCORE FINAL</div>
+    <div class="ov-score-val" id="final-score">0</div>
+    <div class="ov-best" id="best-score"></div>
+  </div>
+  <button id="btn-start">▶ JOUER</button>
+  <div class="controls-hint">
+    <span>←→</span> Changer de voie &nbsp;|&nbsp; <span>↑ / Espace</span> Sauter &nbsp;|&nbsp; <span>↓</span> Glisser<br>
+    📱 Swipe gauche/droite/haut/bas sur mobile
+  </div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ─────────────────────────────────────────────────
+//  CONSTANTS
+// ─────────────────────────────────────────────────
+const LANES = [-2.2, 0, 2.2];
+const TILE_LEN   = 24;
+const TILE_COUNT = 8;
+const BASE_SPEED = 14;
+const MAX_SPEED  = 38;
+
+// ─────────────────────────────────────────────────
+//  THREE SETUP
+// ─────────────────────────────────────────────────
+const renderer = new THREE.WebGLRenderer({ antialias:true });
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0a1a);
+scene.fog = new THREE.FogExp2(0x0a0a1a, 0.028);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 200);
+camera.position.set(0, 3.5, 7);
+camera.lookAt(0, 1, -10);
+
+// Lights
+const amb = new THREE.AmbientLight(0x334466, 0.8);
+scene.add(amb);
+const sun = new THREE.DirectionalLight(0xffeedd, 1.2);
+sun.position.set(5, 12, 8);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024,1024);
+sun.shadow.camera.near = 0.5;
+sun.shadow.camera.far = 80;
+sun.shadow.camera.left = -20;
+sun.shadow.camera.right = 20;
+sun.shadow.camera.top = 20;
+sun.shadow.camera.bottom = -20;
+scene.add(sun);
+const fill = new THREE.DirectionalLight(0x4488ff, 0.4);
+fill.position.set(-5, 3, 5);
+scene.add(fill);
+
+// Point lights along track (decorative)
+[-2,0,2].forEach((x,i)=>{
+const pl = new THREE.PointLight([0xff6600,0x00ffaa,0xff00ff][i], 1.5, 12);
+pl.position.set(x, 2, -5);
+scene.add(pl);
+});
+
+// ─────────────────────────────────────────────────
+//  GEOMETRY HELPERS
+// ─────────────────────────────────────────────────
+function makeMat(color, emissive=0x000000, rough=0.8, metal=0.1){
+return new THREE.MeshStandardMaterial({color, emissive, roughness:rough, metalness:metal});
+}
+
+// ─────────────────────────────────────────────────
+//  TRACK TILES
+// ─────────────────────────────────────────────────
+const tileMat = makeMat(0x1a1a2e, 0x000011, 0.9, 0.0);
+const railMat = makeMat(0x888899, 0x222233, 0.4, 0.8);
+const tiesMat = makeMat(0x332211, 0x000000, 0.95, 0.0);
+
+function makeTile(){
+const g = new THREE.Group();
+// Floor
+const floorGeo = new THREE.BoxGeometry(8, 0.2, TILE_LEN);
+const floor = new THREE.Mesh(floorGeo, tileMat);
+floor.position.y = -0.1;
+floor.receiveShadow = true;
+g.add(floor);
+// Rail ties
+for(let z=-TILE_LEN/2+1; z<TILE_LEN/2; z+=1.6){
+const tie = new THREE.Mesh(new THREE.BoxGeometry(7.5, 0.15, 0.25), tiesMat);
+tie.position.set(0, 0.02, z);
+g.add(tie);
+}
+// Rails (2 per lane)
+LANES.forEach(lx=>{
+[-0.35,0.35].forEach(ox=>{
+const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, TILE_LEN), railMat);
+rail.position.set(lx+ox, 0.1, 0);
+g.add(rail);
+});
+});
+// Side walls / buildings (decorative)
+[-4.5, 4.5].forEach((x,si)=>{
+const h = 4+Math.random()*6;
+const bld = new THREE.Mesh(
+new THREE.BoxGeometry(1.2, h, TILE_LEN),
+makeMat(si===0?0x1e2a3a:0x1a1a2e, si===0?0x001122:0x110022)
+);
+bld.position.set(x, h/2-0.1, 0);
+g.add(bld);
+// windows
+for(let wy=0.5; wy<h-0.5; wy+=1.2){
+for(let wz=-TILE_LEN/2+1; wz<TILE_LEN/2; wz+=2.2){
+if(Math.random()<0.55) continue;
+const win = new THREE.Mesh(
+new THREE.PlaneGeometry(0.4, 0.5),
+new THREE.MeshStandardMaterial({color:0xffffaa, emissive:0xffee88, emissiveIntensity:0.8})
+);
+win.position.set(x+(si===0?0.61:-0.61), wy, wz);
+win.rotation.y = si===0 ? Math.PI/2 : -Math.PI/2;
+g.add(win);
+}
+}
+});
+return g;
+}
+
+const tiles = [];
+for(let i=0; i<TILE_COUNT; i++){
+const t = makeTile();
+t.position.z = -i * TILE_LEN;
+scene.add(t);
+tiles.push(t);
+}
+
+// ─────────────────────────────────────────────────
+//  OBSTACLE POOL
+// ─────────────────────────────────────────────────
+const obstaclePool = [];
+const activeObstacles = [];
+
+function createObstacleMesh(type){
+let mesh;
+if(type===‘train’){
+const g = new THREE.Group();
+const body = new THREE.Mesh(new THREE.BoxGeometry(1.8,2.4,3.5), makeMat(0xcc3311,0x330000,0.7,0.3));
+body.position.y = 1.2;
+const top = new THREE.Mesh(new THREE.BoxGeometry(1.6,0.5,3.2), makeMat(0xaa2200,0x220000));
+top.position.y = 2.65;
+const win = new THREE.Mesh(new THREE.PlaneGeometry(1.2,0.8), new THREE.MeshStandardMaterial({color:0x88ccff,emissive:0x224466,emissiveIntensity:0.5}));
+win.position.set(0,1.6,-1.76); win.rotation.y=Math.PI;
+g.add(body,top,win);
+mesh = g;
+} else if(type===‘barrier_low’){
+const g = new THREE.Group();
+const bar = new THREE.Mesh(new THREE.BoxGeometry(1.9,0.35,0.35), makeMat(0xffaa00,0x442200,0.5,0.3));
+bar.position.y = 0.35;
+const l = new THREE.Mesh(new THREE.BoxGeometry(0.12,0.8,0.12), makeMat(0xffcc00));
+l.position.set(-0.8,0.4,0);
+const r = l.clone(); r.position.x=0.8;
+g.add(bar,l,r); mesh=g;
+} else {
+const g = new THREE.Group();
+const bar = new THREE.Mesh(new THREE.BoxGeometry(1.9,0.35,0.35), makeMat(0x00aaff,0x002244,0.5,0.3));
+bar.position.y = 1.55;
+const l = new THREE.Mesh(new THREE.BoxGeometry(0.12,1.9,0.12), makeMat(0x0088ff));
+l.position.set(-0.8,0.95,0);
+const r = l.clone(); r.position.x=0.8;
+g.add(bar,l,r); mesh=g;
+}
+mesh.userData.type = type;
+scene.add(mesh);
+return mesh;
+}
+
+function getObstacle(type){
+const pool = obstaclePool.filter(o=>o.userData.type===type && !o.userData.active);
+if(pool.length>0){
+const o = pool[0];
+o.userData.active = true;
+o.visible = true;
+return o;
+}
+const o = createObstacleMesh(type);
+o.userData.active = true;
+obstaclePool.push(o);
+return o;
+}
+
+function releaseObstacle(o){
+o.userData.active = false;
+o.visible = false;
+const idx = activeObstacles.indexOf(o);
+if(idx>-1) activeObstacles.splice(idx,1);
+}
+
+// ─────────────────────────────────────────────────
+//  COIN POOL
+// ─────────────────────────────────────────────────
+const coinGeo = new THREE.CylinderGeometry(0.22,0.22,0.08,16);
+const coinMat = new THREE.MeshStandardMaterial({color:0xFFD700,emissive:0xaa6600,emissiveIntensity:0.6,metalness:0.9,roughness:0.1});
+const coinPool=[], activeCoins=[];
+
+function getCoin(){
+const free = coinPool.find(c=>!c.userData.active);
+if(free){ free.userData.active=true; free.visible=true; return free; }
+const m = new THREE.Mesh(coinGeo,coinMat);
+m.castShadow=true;
+m.userData.active=true;
+scene.add(m);
+coinPool.push(m);
+return m;
+}
+function releaseCoin(c){
+c.userData.active=false; c.visible=false;
+const i=activeCoins.indexOf(c);
+if(i>-1) activeCoins.splice(i,1);
+}
+
+// ─────────────────────────────────────────────────
+//  POWER-UP POOL
+// ─────────────────────────────────────────────────
+const puTypes = [‘jetpack’,‘magnet’,‘x2’];
+const puColors = {jetpack:0x00ccff, magnet:0xff44ff, x2:0x44ff44};
+const puPool=[], activePUs=[];
+
+function getPU(type){
+const free = puPool.find(p=>!p.userData.active && p.userData.puType===type);
+if(free){ free.userData.active=true; free.visible=true; return free; }
+const geo = new THREE.OctahedronGeometry(0.4,0);
+const mat = new THREE.MeshStandardMaterial({color:puColors[type],emissive:puColors[type],emissiveIntensity:0.7,metalness:0.5,roughness:0.2});
+const m = new THREE.Mesh(geo,mat);
+m.userData.puType=type; m.userData.active=true;
+scene.add(m);
+puPool.push(m);
+return m;
+}
+function releasePU(p){
+p.userData.active=false; p.visible=false;
+const i=activePUs.indexOf(p);
+if(i>-1) activePUs.splice(i,1);
+}
+
+// ─────────────────────────────────────────────────
+//  PLAYER
+// ─────────────────────────────────────────────────
+const playerGroup = new THREE.Group();
+scene.add(playerGroup);
+
+// Body parts
+const bodyMat  = makeMat(0x2255cc,0x001133,0.6,0.2);
+const headMat  = makeMat(0xffcc99,0x331100,0.7,0.0);
+const legMat   = makeMat(0x223388,0x000011,0.8,0.1);
+const shoesMat = makeMat(0xffffff,0x111111,0.5,0.1);
+const hairMat  = makeMat(0x1a0a00,0x000000,0.9,0.0);
+
+const torso = new THREE.Mesh(new THREE.BoxGeometry(0.7,0.85,0.4), bodyMat);
+torso.position.y = 1.2; torso.castShadow=true;
+const head = new THREE.Mesh(new THREE.BoxGeometry(0.52,0.52,0.52), headMat);
+head.position.y = 1.9; head.castShadow=true;
+const hair = new THREE.Mesh(new THREE.BoxGeometry(0.54,0.2,0.54), hairMat);
+hair.position.y = 2.17;
+const lLeg = new THREE.Mesh(new THREE.BoxGeometry(0.28,0.7,0.28), legMat);
+lLeg.position.set(-0.2,0.55,0); lLeg.castShadow=true;
+const rLeg = lLeg.clone(); rLeg.position.x=0.2;
+const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.3,0.18,0.42), shoesMat);
+lShoe.position.set(-0.2,0.18,0.05);
+const rShoe = lShoe.clone(); rShoe.position.x=0.2;
+const lArm = new THREE.Mesh(new THREE.BoxGeometry(0.22,0.7,0.22), bodyMat);
+lArm.position.set(-0.48,1.15,0); lArm.castShadow=true;
+const rArm = lArm.clone(); rArm.position.x=0.48;
+
+playerGroup.add(torso,head,hair,lLeg,rLeg,lShoe,rShoe,lArm,rArm);
+
+// ─────────────────────────────────────────────────
+//  GAME STATE
+// ─────────────────────────────────────────────────
+let state = ‘menu’; // menu | playing | dead
+let score=0, coins=0, bestScore=parseInt(localStorage.getItem(‘metroRushBest’)||‘0’);
+let speed=BASE_SPEED, dist=0, laneIdx=1, targetLaneX=LANES[1];
+let isJumping=false, jumpVel=0, playerY=0;
+let isSliding=false, slideTimer=0;
+let cameraShake=0;
+let animT=0;
+let genZ=-TILE_COUNT*TILE_LEN; // next spawn Z
+let lastObstacleZ=0;
+let laneChangeCooldown=0;
+
+// Power-up state
+let puActive={jetpack:0,magnet:0,x2:0};
+
+// Particles
+const particles=[];
+
+// ─────────────────────────────────────────────────
+//  GENERATION
+// ─────────────────────────────────────────────────
+function spawnObstacleSet(z){
+const types=[‘train’,‘barrier_low’,‘barrier_high’];
+const numObs = 1 + (speed>20 ? 1:0) + (speed>28 ? (Math.random()<0.4?1:0) : 0);
+const blocked=[];
+for(let i=0;i<numObs;i++){
+let lane;
+let tries=0;
+do { lane=Math.floor(Math.random()*3); tries++; } while(blocked.includes(lane) && tries<10);
+if(blocked.length>=2) continue; // never block all 3
+blocked.push(lane);
+const type = types[Math.floor(Math.random()*types.length)];
+const obs = getObstacle(type);
+obs.position.set(LANES[lane], 0, z);
+obs.userData.lane=lane;
+obs.userData.type=type;
+activeObstacles.push(obs);
+}
+// Coins
+const coinLane = [0,1,2].filter(l=>!blocked.includes(l));
+if(coinLane.length>0){
+const cl = coinLane[Math.floor(Math.random()*coinLane.length)];
+const isArc = Math.random()<0.35;
+for(let ci=0;ci<6;ci++){
+const c=getCoin();
+const czOffset = ci*1.2-3;
+const cy = isArc ? 0.6+Math.sin(ci/5*Math.PI)*2.2 : 0.6;
+c.position.set(LANES[cl], cy, z+czOffset);
+c.rotation.x=Math.PI/2;
+activeCoins.push(c);
+}
+}
+// Power-up (rare)
+if(Math.random()<0.08){
+const puLane=[0,1,2].filter(l=>!blocked.includes(l));
+if(puLane.length>0){
+const pl=puLane[Math.floor(Math.random()*puLane.length)];
+const t=puTypes[Math.floor(Math.random()*puTypes.length)];
+const pu=getPU(t);
+pu.position.set(LANES[pl],1.2,z+2);
+activePUs.push(pu);
+}
+}
+}
+
+// ─────────────────────────────────────────────────
+//  COLLISION
+// ─────────────────────────────────────────────────
+function collides(obj){
+const px=playerGroup.position.x, pz=playerGroup.position.z;
+const py=playerY;
+const ox=obj.position.x, oz=obj.position.z;
+const type=obj.userData.type;
+const dx=Math.abs(px-ox), dz=Math.abs(pz-oz);
+if(dx>1.4||dz>2.2) return false;
+if(type===‘barrier_low’){
+if(isSliding||puActive.jetpack>0) return false;
+if(py>0.5) return false;
+return true;
+}
+if(type===‘barrier_high’){
+if(puActive.jetpack>0) return false;
+if(py>0.9) return false;
+return true;
+}
+if(type===‘train’){
+if(puActive.jetpack>0&&py>2.8) return false;
+return true;
+}
+return false;
+}
+
+// ─────────────────────────────────────────────────
+//  PARTICLE BURST
+// ─────────────────────────────────────────────────
+const pGeo=new THREE.SphereGeometry(0.12,4,4);
+function burst(pos, color=0xFFD700, count=8){
+for(let i=0;i<count;i++){
+const m=new THREE.Mesh(pGeo, new THREE.MeshBasicMaterial({color}));
+m.position.copy(pos);
+const v=new THREE.Vector3((Math.random()-.5)*6,(Math.random()+.5)*5,(Math.random()-.5)*6);
+scene.add(m);
+particles.push({mesh:m,vel:v,life:1});
+}
+}
+
+// ─────────────────────────────────────────────────
+//  COMBO TEXT
+// ─────────────────────────────────────────────────
+let comboTimer=0;
+const comboEl=document.getElementById(‘combo’);
+function showCombo(txt){
+comboEl.textContent=txt;
+comboEl.style.opacity=‘1’;
+comboTimer=0.8;
+}
+
+// ─────────────────────────────────────────────────
+//  INPUT
+// ─────────────────────────────────────────────────
+function moveLeft(){  if(laneIdx>0&&laneChangeCooldown<=0){ laneIdx–; targetLaneX=LANES[laneIdx]; laneChangeCooldown=0.18; } }
+function moveRight(){ if(laneIdx<2&&laneChangeCooldown<=0){ laneIdx++; targetLaneX=LANES[laneIdx]; laneChangeCooldown=0.18; } }
+function jump(){
+if(puActive.jetpack>0) return;
+if(!isJumping){
+isJumping=true; jumpVel=9.5;
+isSliding=false; slideTimer=0;
+// play jump sound
+playSound(‘jump’);
+}
+}
+function slide(){
+if(isJumping) return;
+if(!isSliding){ isSliding=true; slideTimer=0.65; playSound(‘slide’); }
+}
+
+document.addEventListener(‘keydown’,e=>{
+if(state!==‘playing’) return;
+if(e.key===‘ArrowLeft’||e.key===‘a’) moveLeft();
+if(e.key===‘ArrowRight’||e.key===‘d’) moveRight();
+if(e.key===‘ArrowUp’||e.key===‘w’||e.key===’ ’) { e.preventDefault(); jump(); }
+if(e.key===‘ArrowDown’||e.key===‘s’) slide();
+});
+
+// Touch / Swipe
+let touchX0=0,touchY0=0;
+document.addEventListener(‘touchstart’,e=>{ touchX0=e.touches[0].clientX; touchY0=e.touches[0].clientY; },{passive:true});
+document.addEventListener(‘touchend’,e=>{
+const dx=e.changedTouches[0].clientX-touchX0;
+const dy=e.changedTouches[0].clientY-touchY0;
+if(state===‘playing’){
+if(Math.abs(dx)>Math.abs(dy)){
+if(dx<-30) moveLeft(); else if(dx>30) moveRight();
+} else {
+if(dy<-30) jump(); else if(dy>30) slide();
+}
+} else if(state===‘menu’||state===‘dead’){
+startGame();
+}
+},{passive:true});
+
+document.getElementById(‘btn-start’).addEventListener(‘click’, startGame);
+
+// ─────────────────────────────────────────────────
+//  AUDIO (Web Audio API – procedural)
+// ─────────────────────────────────────────────────
+let audioCtx=null;
+function ensureAudio(){
+if(!audioCtx) audioCtx=new(window.AudioContext||window.webkitAudioContext)();
+}
+function playSound(type){
+try{
+ensureAudio();
+const o=audioCtx.createOscillator(), g=audioCtx.createGain();
+o.connect(g); g.connect(audioCtx.destination);
+const t=audioCtx.currentTime;
+if(type===‘coin’){
+o.frequency.setValueAtTime(880,t); o.frequency.exponentialRampToValueAtTime(1320,t+0.08);
+g.gain.setValueAtTime(0.18,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+o.start(t); o.stop(t+0.15);
+} else if(type===‘jump’){
+o.frequency.setValueAtTime(220,t); o.frequency.exponentialRampToValueAtTime(440,t+0.12);
+g.gain.setValueAtTime(0.15,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.2);
+o.start(t); o.stop(t+0.2);
+} else if(type===‘slide’){
+o.type=‘sawtooth’;
+o.frequency.setValueAtTime(300,t); o.frequency.exponentialRampToValueAtTime(120,t+0.15);
+g.gain.setValueAtTime(0.1,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.15);
+o.start(t); o.stop(t+0.15);
+} else if(type===‘die’){
+o.type=‘sawtooth’;
+o.frequency.setValueAtTime(440,t); o.frequency.exponentialRampToValueAtTime(80,t+0.5);
+g.gain.setValueAtTime(0.3,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.5);
+o.start(t); o.stop(t+0.5);
+} else if(type===‘powerup’){
+o.frequency.setValueAtTime(440,t); o.frequency.exponentialRampToValueAtTime(1760,t+0.25);
+g.gain.setValueAtTime(0.2,t); g.gain.exponentialRampToValueAtTime(0.001,t+0.3);
+o.start(t); o.stop(t+0.3);
+}
+}catch(e){}
+}
+
+// ─────────────────────────────────────────────────
+//  GAME LOOP
+// ─────────────────────────────────────────────────
+let last=0;
+function startGame(){
+ensureAudio();
+// Reset
+score=0; coins=0; speed=BASE_SPEED; dist=0;
+laneIdx=1; targetLaneX=LANES[1];
+isJumping=false; jumpVel=0; playerY=0;
+isSliding=false; slideTimer=0;
+laneChangeCooldown=0;
+puActive={jetpack:0,magnet:0,x2:0};
+animT=0; cameraShake=0;
+genZ=-TILE_COUNT*TILE_LEN;
+lastObstacleZ=0;
+
+// Clear pools
+activeObstacles.forEach(o=>releaseObstacle(o));
+activeCoins.forEach(c=>releaseCoin(c));
+activePUs.forEach(p=>releasePU(p));
+particles.forEach(p=>scene.remove(p.mesh));
+particles.length=0;
+
+// Reset tiles
+tiles.forEach((t,i)=>{ t.position.z=-i*TILE_LEN; });
+
+playerGroup.position.set(LANES[1],0,0);
+playerGroup.rotation.set(0,0,0);
+
+// UI
+document.getElementById(‘score-val’).textContent=‘0’;
+document.getElementById(‘coins-val’).textContent=‘0’;
+[‘jetpack’,‘magnet’,‘x2’].forEach(p=>document.getElementById(‘pu-’+p).style.display=‘none’);
+
+state=‘playing’;
+document.getElementById(‘overlay’).classList.add(‘hidden’);
+}
+
+function killPlayer(){
+state=‘dead’;
+playSound(‘die’);
+cameraShake=0.6;
+burst(playerGroup.position.clone().add(new THREE.Vector3(0,1,0)),0xff3300,16);
+if(score>bestScore){
+bestScore=score;
+localStorage.setItem(‘metroRushBest’,bestScore);
+}
+setTimeout(()=>{
+document.getElementById(‘final-score’).textContent=Math.floor(score);
+document.getElementById(‘best-score’).textContent=`🏆 Meilleur : ${bestScore}`;
+document.getElementById(‘score-block’).style.display=‘block’;
+document.getElementById(‘btn-start’).textContent=‘▶ REJOUER’;
+document.getElementById(‘overlay’).classList.remove(‘hidden’);
+},900);
+}
+
+function loop(ts){
+requestAnimationFrame(loop);
+const dt=Math.min((ts-last)/1000, 0.05);
+last=ts;
+
+if(state===‘playing’) update(dt);
+
+// Animate coins & powerups always
+const t=ts/1000;
+activeCoins.forEach(c=>{ c.rotation.z+=dt*3; });
+activePUs.forEach(p=>{ p.rotation.y+=dt*2; p.position.y=1.2+Math.sin(t*3+p.position.x)*0.2; });
+
+renderer.render(scene, camera);
+}
+
+function update(dt){
+animT+=dt;
+laneChangeCooldown-=dt;
+
+// Speed ramp
+speed = Math.min(BASE_SPEED + dist*0.004, MAX_SPEED);
+dist += speed*dt;
+score += speed*dt*(puActive.x2>0?2:1);
+
+// Player X (lane lerp)
+playerGroup.position.x += (targetLaneX - playerGroup.position.x)*12*dt;
+
+// Jump physics
+if(isJumping||puActive.jetpack>0){
+if(puActive.jetpack>0){
+playerY = Math.min(playerY+12*dt, 4.5);
+} else {
+jumpVel -= 22*dt;
+playerY += jumpVel*dt;
+if(playerY<=0){ playerY=0; isJumping=false; jumpVel=0; }
+}
+} else {
+playerY = Math.max(playerY-12*dt, 0);
+}
+playerGroup.position.y = playerY;
+
+// Slide
+if(isSliding){
+slideTimer-=dt;
+if(slideTimer<=0){ isSliding=false; }
+}
+
+// Scale for slide
+const slideScale = isSliding ? 0.55 : 1;
+playerGroup.scale.y += (slideScale - playerGroup.scale.y)*14*dt;
+playerGroup.scale.x += (1 - playerGroup.scale.x)*14*dt;
+
+// Running animation
+const freq=animT*(speed/BASE_SPEED)*6;
+lLeg.rotation.x=Math.sin(freq)*0.55;
+rLeg.rotation.x=Math.sin(freq+Math.PI)*0.55;
+lArm.rotation.x=Math.sin(freq+Math.PI)*0.45;
+rArm.rotation.x=Math.sin(freq)*0.45;
+if(isJumping||puActive.jetpack>0){
+lLeg.rotation.x=-0.5; rLeg.rotation.x=-0.5;
+lArm.rotation.x=-0.7; rArm.rotation.x=-0.7;
+}
+
+// Tilt on lane change
+playerGroup.rotation.z += (-( LANES[laneIdx]-playerGroup.position.x)*0.18 - playerGroup.rotation.z)*8*dt;
+playerGroup.rotation.y += (0-playerGroup.rotation.y)*5*dt;
+
+// Power-up timers
+[‘jetpack’,‘magnet’,‘x2’].forEach(p=>{
+if(puActive[p]>0){
+puActive[p]-=dt;
+if(puActive[p]<=0){
+puActive[p]=0;
+document.getElementById(‘pu-’+p).style.display=‘none’;
+if(p===‘jetpack’){ isJumping=false; }
+}
+}
+});
+
+// Track recycling
+tiles.forEach(t=>{
+t.position.z+=speed*dt;
+if(t.position.z>TILE_LEN*1.5){
+t.position.z-=TILE_LEN*TILE_COUNT;
+}
+});
+
+// Spawn new obstacles
+const spawnZ=-55;
+if(genZ>spawnZ+TILE_LEN){
+genZ=spawnZ;
+lastObstacleZ=spawnZ;
+spawnObstacleSet(spawnZ);
+}
+
+// Move obstacles forward
+activeObstacles.forEach(o=>{ o.position.z+=speed*dt; });
+activeCoins.forEach(c=>{ c.position.z+=speed*dt; });
+activePUs.forEach(p=>{ p.position.z+=speed*dt; });
+
+// Check if need to spawn more
+const frontmostObs = activeObstacles.reduce((m,o)=>o.position.z<m?o.position.z:m, 0);
+if(frontmostObs>spawnZ+12||activeObstacles.length===0){
+const nz=Math.min(…[…activeObstacles.map(o=>o.position.z), genZ])-18;
+genZ=nz;
+spawnObstacleSet(nz);
+}
+
+// Cleanup out-of-range
+[…activeObstacles].forEach(o=>{ if(o.position.z>12){ releaseObstacle(o); } });
+[…activeCoins].forEach(c=>{ if(c.position.z>10){ releaseCoin(c); } });
+[…activePUs].forEach(p=>{ if(p.position.z>10){ releasePU(p); } });
+
+// Collisions – obstacles
+if(puActive.jetpack===0){
+for(const o of activeObstacles){
+if(collides(o)){
+killPlayer();
+return;
+}
+}
+}
+
+// Coin collection
+let coinStreak=0;
+[…activeCoins].forEach(c=>{
+const dx=Math.abs(c.position.x-playerGroup.position.x);
+const dz=Math.abs(c.position.z-playerGroup.position.z);
+let dist2=Math.sqrt(dx*dx+dz*dz);
+if(puActive.magnet>0) dist2*=0.3;
+if(dist2<(puActive.magnet>0?2.2:0.85)){
+releaseCoin(c);
+coins+=(puActive.x2>0?2:1);
+coinStreak++;
+burst(c.position.clone(),0xFFD700,5);
+playSound(‘coin’);
+}
+});
+if(coinStreak>=3) showCombo(‘× ‘+coinStreak+’ COMBO!’);
+
+// Power-up collection
+[…activePUs].forEach(pu=>{
+const dx=Math.abs(pu.position.x-playerGroup.position.x);
+const dz=Math.abs(pu.position.z-playerGroup.position.z);
+if(dx<1&&dz<1.5){
+const t=pu.userData.puType;
+puActive[t]=8;
+document.getElementById(‘pu-’+t).style.display=‘block’;
+if(t===‘jetpack’){ isJumping=false; playerY=4; }
+releasePU(pu);
+playSound(‘powerup’);
+showCombo({jetpack:‘✈ JETPACK!’,magnet:‘🧲 MAGNET!’,x2:‘✕2 BOOST!’}[t]);
+}
+});
+
+// Magnet attract
+if(puActive.magnet>0){
+activeCoins.forEach(c=>{
+c.position.x+=(playerGroup.position.x-c.position.x)*4*dt;
+c.position.y+=(playerGroup.position.y+0.8-c.position.y)*4*dt;
+c.position.z+=(playerGroup.position.z-c.position.z)*4*dt;
+});
+}
+
+// Particles
+for(let i=particles.length-1;i>=0;i–){
+const p=particles[i];
+p.vel.y-=18*dt;
+p.mesh.position.add(p.vel.clone().multiplyScalar(dt));
+p.life-=dt*2;
+p.mesh.material.opacity=p.life;
+p.mesh.material.transparent=true;
+if(p.life<=0){ scene.remove(p.mesh); particles.splice(i,1); }
+}
+
+// Camera
+cameraShake*=0.9;
+const shake=cameraShake*(Math.random()-.5)*0.3;
+const fovTarget = 70 + (speed-BASE_SPEED)/(MAX_SPEED-BASE_SPEED)*18;
+camera.fov += (fovTarget-camera.fov)*2*dt;
+camera.updateProjectionMatrix();
+const camY = puActive.jetpack>0 ? 6 : 3.5;
+const camZ = puActive.jetpack>0 ? 9 : 7;
+camera.position.x+=(playerGroup.position.x*0.3+shake-camera.position.x)*6*dt;
+camera.position.y+=(camY-camera.position.y)*4*dt;
+camera.position.z+=(camZ-camera.position.z)*4*dt;
+camera.lookAt(playerGroup.position.x*0.2, 1.2+shake, -10);
+
+// Combo timer
+comboTimer-=dt;
+if(comboTimer<=0) comboEl.style.opacity=‘0’;
+
+// HUD
+document.getElementById(‘score-val’).textContent=Math.floor(score);
+document.getElementById(‘coins-val’).textContent=coins;
+}
+
+// ─────────────────────────────────────────────────
+//  RESIZE
+// ─────────────────────────────────────────────────
+window.addEventListener(‘resize’,()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+});
+
+requestAnimationFrame(loop);
+</script>
+
+</body>
+</html>
